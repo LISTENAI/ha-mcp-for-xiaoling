@@ -211,6 +211,24 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Revoke every cloud Connector binding when the integration is removed."""
+    api = XiaolingMcpApi(async_get_clientsession(hass))
+    for device in entry.data.get(CONF_DEVICES, []):
+        api_token = device.get(CONF_API_TOKEN)
+        connector_id = device.get(CONF_CONNECTOR_ID)
+        if not api_token or not connector_id:
+            continue
+        try:
+            await api.async_revoke(api_token, connector_id)
+        except XiaolingMcpError as err:
+            _LOGGER.warning(
+                "Failed to revoke Xiaoling Connector %s on integration removal: %s",
+                connector_id,
+                err,
+            )
+
+
 async def async_remove_config_entry_device(
     hass: HomeAssistant,
     config_entry: ConfigEntry,
