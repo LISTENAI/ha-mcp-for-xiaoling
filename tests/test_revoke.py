@@ -10,7 +10,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiohttp import WSMsgType
 
-from custom_components.xiaoling_mcp import _async_remove_revoked_device
+from custom_components.xiaoling_mcp import (
+    _async_remove_revoked_device,
+    async_remove_entry,
+)
+from custom_components.xiaoling_mcp.api import XiaolingMcpError
 from custom_components.xiaoling_mcp.connector import ConnectorManager, XiaolingConnector
 from custom_components.xiaoling_mcp.const import (
     CONF_API_TOKEN,
@@ -101,6 +105,68 @@ class RemoteRevokeTests(unittest.IsolatedAsyncioTestCase):
             data={CONF_DEVICES: [remaining_device], "other": "kept"},
         )
         registry.async_remove_device.assert_called_once_with("registry-device-001")
+
+
+class IntegrationRemovalTests(unittest.IsolatedAsyncioTestCase):
+    def _entry(self, devices: list[dict[str, str]]) -> SimpleNamespace:
+        return SimpleNamespace(data={CONF_DEVICES: devices})
+
+    async def test_removal_revokes_every_connector(self) -> None:
+        entry = self._entry([
+            {
+                CONF_DEVICE_ID: "device-001",
+                CONF_API_TOKEN: "token-001",
+                CONF_CONNECTOR_ID: "connector-001",
+            },
+            {
+                CONF_DEVICE_ID: "device-002",
+                CONF_API_TOKEN: "token-002",
+                CONF_CONNECTOR_ID: "connector-002",
+            },
+        ])
+        api = MagicMock()
+        api.async_revoke = AsyncMock()
+
+        with patch(
+            "custom_components.xiaoling_mcp.XiaolingMcpApi", return_value=api
+        ), patch(
+            "custom_components.xiaoling_mcp.async_get_clientsession",
+            return_value=MagicMock(),
+        ):
+            await async_remove_entry(SimpleNamespace(), entry)
+
+        self.assertEqual(2, api.async_revoke.await_count)
+        api.async_revoke.assert_any_await("token-001", "connector-001")
+        api.async_revoke.assert_any_await("token-002", "connector-002")
+
+    async def test_removal_continues_after_one_revoke_fails(self) -> None:
+        entry = self._entry([
+            {
+                CONF_DEVICE_ID: "device-001",
+                CONF_API_TOKEN: "token-001",
+                CONF_CONNECTOR_ID: "connector-001",
+            },
+            {
+                CONF_DEVICE_ID: "device-002",
+                CONF_API_TOKEN: "token-002",
+                CONF_CONNECTOR_ID: "connector-002",
+            },
+        ])
+        api = MagicMock()
+        api.async_revoke = AsyncMock(
+            side_effect=[XiaolingMcpError("service unavailable"), None]
+        )
+
+        with patch(
+            "custom_components.xiaoling_mcp.XiaolingMcpApi", return_value=api
+        ), patch(
+            "custom_components.xiaoling_mcp.async_get_clientsession",
+            return_value=MagicMock(),
+        ):
+            await async_remove_entry(SimpleNamespace(), entry)
+
+        self.assertEqual(2, api.async_revoke.await_count)
+        api.async_revoke.assert_any_await("token-002", "connector-002")
 
 
 if __name__ == "__main__":
