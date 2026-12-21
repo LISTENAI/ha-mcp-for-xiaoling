@@ -151,6 +151,8 @@ def _device_registry_updated(
             else:
                 manager.start_device(device)
         if {"name_by_user", "name"}.intersection(changes):
+            if manager.is_cloud_name(device_id, device_entry.name_by_user):
+                return
             hass.async_create_task(
                 _async_update_connector_name(hass, device, device_entry)
             )

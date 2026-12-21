@@ -11,7 +11,7 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.const import CONF_LLM_HASS_API
-from homeassistant.helpers import llm
+from homeassistant.helpers import device_registry as dr, llm
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     SelectOptionDict,
@@ -19,7 +19,9 @@ from homeassistant.helpers.selector import (
     SelectSelectorConfig,
 )
 
+from . import _device_disabled
 from .api import (
+    AlreadyPaired,
     ApiError,
     CannotConnect,
     ConnectorLimit,
@@ -135,20 +137,34 @@ class XiaolingMcpConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     errors["base"] = "cannot_connect"
                 except InvalidAuth:
                     errors["base"] = "invalid_auth"
+                except AlreadyPaired:
+                    errors["base"] = "already_configured"
                 except ConnectorLimit:
                     errors["base"] = "connector_limit"
                 except ApiError as err:
                     _LOGGER.warning("Xiaoling pairing failed: %s", err)
                     errors["base"] = "api_error"
                 else:
-                    devices = list(entry.data.get(CONF_DEVICES, []))
+                    devices = entry.data.get(CONF_DEVICES, [])
+                    manager = getattr(entry, "runtime_data", None)
                     if any(
-                        device.get(CONF_DEVICE_ID) == pairing.device_id
-                        or device.get(CONF_CONNECTOR_ID) == pairing.connector_id
+                        device.get(CONF_CONNECTOR_ID) == pairing.connector_id
                         for device in devices
                     ):
                         errors["base"] = "already_configured"
                     else:
+                        # Exchange rejects an active duplicate. A new Connector for
+                        # this device supersedes credentials left by an offline revoke.
+                        replacing = any(
+                            device.get(CONF_DEVICE_ID) == pairing.device_id
+                            for device in devices
+                        )
+                        if replacing and isinstance(manager, ConnectorManager):
+                            await manager.async_stop_device(pairing.device_id)
+                        devices = [
+                            item for item in entry.data.get(CONF_DEVICES, [])
+                            if item.get(CONF_DEVICE_ID) != pairing.device_id
+                        ]
                         device = {
                             CONF_DEVICE_ID: pairing.device_id,
                             CONF_DEVICE_NAME: pairing.device_name,
@@ -168,9 +184,9 @@ class XiaolingMcpConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             },
                         )
                         register_device(self.hass, entry, device)
-                        manager = getattr(entry, "runtime_data", None)
                         if isinstance(manager, ConnectorManager):
-                            manager.start_device(device)
+                            if not _device_disabled(dr.async_get(self.hass), pairing.device_id):
+                                manager.start_device(device)
                         else:
                             self.hass.async_create_task(
                                 self.hass.config_entries.async_reload(entry.entry_id)

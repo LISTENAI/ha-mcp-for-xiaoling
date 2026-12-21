@@ -35,9 +35,8 @@ class RemoteRevokeTests(unittest.IsolatedAsyncioTestCase):
         connector._revoked = False
         connector._async_close_ws = AsyncMock()
 
-        manager = object.__new__(ConnectorManager)
+        manager = ConnectorManager(MagicMock(), "entry-001", AsyncMock())
         manager._connectors = {connector._device_id: connector}
-        manager._on_revoked = AsyncMock()
         connector._on_revoked = manager._async_handle_revoked
 
         await connector._async_handle_message(
@@ -58,9 +57,8 @@ class RemoteRevokeTests(unittest.IsolatedAsyncioTestCase):
         connector._revoked = False
         connector._async_close_ws = AsyncMock()
 
-        manager = object.__new__(ConnectorManager)
+        manager = ConnectorManager(MagicMock(), "entry-001", AsyncMock())
         manager._connectors = {connector._device_id: connector}
-        manager._on_revoked = AsyncMock()
         connector._on_revoked = manager._async_handle_revoked
 
         async def close_message():
