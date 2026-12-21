@@ -36,6 +36,10 @@ class BindingRevoked(XiaolingMcpError):
     """The Connector binding is already revoked."""
 
 
+class AlreadyPaired(XiaolingMcpError):
+    """This Connector instance already has an active binding."""
+
+
 class ConnectorLimit(XiaolingMcpError):
     """The device already has the maximum number of connectors."""
 
@@ -170,6 +174,8 @@ class XiaolingMcpApi:
                     raise BindingRevoked
                 if response.status in (401, 403) or code == "MCP_PAIRING_EXPIRED":
                     raise InvalidAuth
+                if code == "MCP_CONNECTOR_ALREADY_PAIRED":
+                    raise AlreadyPaired
                 if response.status == 409 or code == "MCP_CONNECTOR_LIMIT":
                     raise ConnectorLimit
                 if response.status >= 400:
@@ -181,7 +187,7 @@ class XiaolingMcpApi:
                 if not isinstance(data, dict):
                     raise ApiError("MCP service returned a non-object response")
                 return data
-        except (InvalidAuth, BindingRevoked, ConnectorLimit, ApiError):
+        except XiaolingMcpError:
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
             raise CannotConnect from err

@@ -15,7 +15,7 @@ import aiohttp
 from homeassistant.const import CONF_LLM_HASS_API
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import llm
+from homeassistant.helpers import device_registry as dr, llm
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
@@ -30,6 +30,7 @@ from .const import (
     DEFAULT_HEARTBEAT_ACK_TIMEOUT_SECONDS,
     DEFAULT_HEARTBEAT_SECONDS,
     DEFAULT_MAX_FRAME_SIZE,
+    DOMAIN,
     HELLO_TIMEOUT,
     INTEGRATION_VERSION,
     MAX_RECONNECT_DELAY,
@@ -57,6 +58,7 @@ class XiaolingConnector:
         device: Mapping[str, Any],
         on_manifest_version: Callable[[int], None] | None = None,
         on_revoked: Callable[[str], Awaitable[None]] | None = None,
+        on_name: Callable[[str], None] | None = None,
     ) -> None:
         self._hass = hass
         self._device_id = str(device[CONF_DEVICE_ID])
@@ -75,6 +77,8 @@ class XiaolingConnector:
         self._manifest_version = int(device.get(CONF_MANIFEST_VERSION) or 0)
         self._on_manifest_version = on_manifest_version
         self._on_revoked = on_revoked
+        self._on_name = on_name
+        self._config_version = -1
         self._task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
         self._ws: aiohttp.ClientWebSocketResponse | None = None
@@ -133,6 +137,16 @@ class XiaolingConnector:
                 delay = 1
             except asyncio.CancelledError:
                 raise
+            except aiohttp.WSServerHandshakeError as err:
+                # The Connector gateway reserves 410 for a revoked binding.
+                if err.status == 410:
+                    await self._async_handle_revoke("MCP_BINDING_REVOKED")
+                    return
+                _LOGGER.warning(
+                    "Xiaoling Connector %s handshake failed (HTTP %s)",
+                    self._connector_id,
+                    err.status,
+                )
             except Exception:  # noqa: BLE001
                 _LOGGER.exception(
                     "Xiaoling Connector %s disconnected",
@@ -294,6 +308,9 @@ class XiaolingConnector:
             if self._heartbeat_waiting_for_ack:
                 self._heartbeat_ack_event.set()
             return
+        if msg_type == "connector_update":
+            self._apply_config(payload.get("connector"))
+            return
         if msg_type == "server_refresh":
             await self._async_sync_servers()
             return
@@ -329,6 +346,21 @@ class XiaolingConnector:
             if self._on_revoked is not None:
                 await self._on_revoked(self._device_id)
 
+    def _apply_config(self, config: Any, *, snapshot: bool = False) -> None:
+        """Use cloud revisions to discard stale pushes across reconnects."""
+        if not isinstance(config, dict) or self._on_name is None:
+            return
+        name = config.get("name")
+        version = config.get("version", 0)
+        if not isinstance(name, str) or not name.strip() or len(name) > 24:
+            return
+        if type(version) is not int or version < 0 or version < self._config_version:
+            return
+        if not snapshot and version == self._config_version:
+            return
+        self._on_name(name.strip())
+        self._config_version = version
+
     async def _async_handle_ack(
         self,
         message: dict[str, Any],
@@ -337,6 +369,7 @@ class XiaolingConnector:
         """Handle hello and server_sync acknowledgements."""
         ack_type = payload.get("ack_type")
         if ack_type == "hello":
+            self._apply_config(payload.get("connector"), snapshot=True)
             session_id = message.get("session_id")
             connection_epoch = message.get("connection_epoch")
             if isinstance(session_id, str) and session_id:
@@ -477,6 +510,14 @@ class ConnectorManager:
         self._entry_id = entry_id
         self._on_revoked = on_revoked
         self._connectors: dict[str, XiaolingConnector] = {}
+        self._cloud_names: dict[str, str] = {}
+
+    def is_cloud_name(self, device_id: str, name: str | None) -> bool:
+        """Queued registry events may all read the most recently applied name."""
+        if name is not None and self._cloud_names.get(device_id) == name:
+            return True
+        self._cloud_names.pop(device_id, None)
+        return False
 
     def start_device(self, device: Mapping[str, Any]) -> XiaolingConnector:
         """Start a Connector for a paired device if it is not already running."""
@@ -488,11 +529,33 @@ class ConnectorManager:
         def _store_manifest(version: int) -> None:
             self._store_manifest_version(device_id, version)
 
+        async def _on_revoked(revoked_id: str) -> None:
+            # A previous connection can finish closing after re-pairing.
+            if self._connectors.get(revoked_id) is connector:
+                await self._async_handle_revoked(revoked_id)
+
+        def _on_name(name: str) -> None:
+            if self._connectors.get(device_id) is not connector:
+                return
+            registry = dr.async_get(self._hass)
+            item = registry.async_get_device(identifiers={(DOMAIN, device_id)})
+            if item is None or self._entry_id not in item.config_entries:
+                return
+            if (item.name_by_user or item.name) == name:
+                return
+            self._cloud_names[device_id] = name
+            try:
+                registry.async_update_device(item.id, name_by_user=name)
+            except (HomeAssistantError, ValueError):
+                self._cloud_names.pop(device_id, None)
+                _LOGGER.exception("Cannot update Xiaoling device name for %s", device_id)
+
         connector = XiaolingConnector(
             self._hass,
             device,
             on_manifest_version=_store_manifest,
-            on_revoked=self._async_handle_revoked,
+            on_revoked=_on_revoked,
+            on_name=_on_name,
         )
         self._connectors[device_id] = connector
         connector.start()
@@ -501,6 +564,7 @@ class ConnectorManager:
     async def _async_handle_revoked(self, device_id: str) -> None:
         """Forget a revoked connector and remove its local device data."""
         self._connectors.pop(device_id, None)
+        self._cloud_names.pop(device_id, None)
         try:
             await self._on_revoked(device_id)
         except Exception:  # noqa: BLE001
