@@ -1,7 +1,7 @@
 """Constants for the Xiaoling MCP integration."""
 
 DOMAIN = "xiaoling_mcp"
-INTEGRATION_VERSION = "0.2.0"
+INTEGRATION_VERSION = "0.2.3"
 
 CONF_DEVICES = "devices"
 CONF_PAIRING_CODE = "pairing_code"
