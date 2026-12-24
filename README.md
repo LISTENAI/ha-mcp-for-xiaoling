@@ -5,7 +5,7 @@
 ## 使用前提
 
 - 已安装并正常运行 Home Assistant
-- 已安装 HACS
+- Home Assistant 2026.11 及以上版本使用内置的 Marketplace；更低版本需要先安装 HACS
 
 ## 安装与绑定
 
@@ -19,17 +19,19 @@
 
 ### 2. 安装插件
 
-1. 打开 Home Assistant 中的 HACS，进入 **设置 → 设备与服务 → 添加集成**。
+1. 打开 Home Assistant，进入 **设置 → Marketplace**。
 2. 搜索 `xiaoling` 或 `ha-mcp-for-xiaoling`。
 3. 找到 **MCP Server for xiaoling**，点击安装。
 4. 安装完成后重启 Home Assistant。
 
+Home Assistant 2026.11 以下版本，请在 HACS 中操作。
+
 如果搜索不到插件，请先手动添加自定义仓库：
 
-1. 打开 HACS，点击右上角 **⋮**，选择 **自定义仓库**。
+1. 打开 Marketplace，点击右上角 **从链接添加**。
 2. 输入仓库地址：`https://github.com/LISTENAI/ha-mcp-for-xiaoling`。
-3. 类型选择 **Integration**，点击 **添加**。
-4. 返回 HACS，搜索 `xiaoling` 或 `ha-mcp-for-xiaoling`，然后安装插件。
+3. 点击 **添加**，按提示连接 GitHub。
+4. 返回 Marketplace，搜索 `xiaoling` 或 `ha-mcp-for-xiaoling`，然后安装插件。
 
 ### 3. 添加设备
 
