@@ -627,6 +627,12 @@ def _deadline_timeout(deadline_at: Any) -> float:
 
 def _as_mcp_result(result: Any) -> dict[str, Any]:
     """Wrap a Home Assistant tool response as Connector call_result content."""
+    # Home Assistant 2026.10 and later return a ToolResult instead of a plain dict.
+    if not isinstance(result, (dict, str)) and hasattr(result, "data"):
+        wrapped = _as_mcp_result(result.data)
+        if getattr(result, "error", False):
+            wrapped = {**wrapped, "isError": True}
+        return wrapped
     if isinstance(result, dict) and "content" in result:
         return result
     text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
