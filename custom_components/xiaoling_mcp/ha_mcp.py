@@ -50,14 +50,30 @@ def _format_tool(
     }
 
 
+def available_llm_apis(hass: HomeAssistant) -> dict[str, str]:
+    """List APIs that can run without an authenticated HA administrator."""
+    return {
+        api.id: api.name
+        for api in llm.async_get_apis(hass)
+        if not getattr(api, "requires_admin", False)
+    }
+
+
 async def async_get_llm_api(
     hass: HomeAssistant,
     api_ids: list[str] | None = None,
 ) -> llm.APIInstance:
     """Return the selected Home Assistant LLM APIs as one API instance."""
+    # HA checks permissions for the whole merged group. Old entries can
+    # include admin-only APIs, so filter during both discovery and calls.
+    selected = [llm.LLM_API_ASSIST] if api_ids is None else api_ids
+    available = available_llm_apis(hass)
+    allowed = [api_id for api_id in selected if api_id in available]
+    if not allowed:
+        raise HomeAssistantError("No selected LLM API is available to this Connector")
     return await llm.async_get_api(
         hass,
-        api_ids or llm.LLM_API_ASSIST,
+        allowed,
         llm.LLMContext(
             platform=DOMAIN,
             context=Context(),

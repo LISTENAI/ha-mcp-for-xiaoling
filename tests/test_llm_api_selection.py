@@ -20,6 +20,7 @@ from custom_components.xiaoling_mcp.const import (
 from custom_components.xiaoling_mcp.connector import XiaolingConnector
 from custom_components.xiaoling_mcp.ha_mcp import (
     _format_tool,
+    available_llm_apis,
     async_build_server,
     async_call_tool,
     async_get_llm_api,
@@ -27,6 +28,37 @@ from custom_components.xiaoling_mcp.ha_mcp import (
 
 
 class LlmApiSelectionTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.apis = [
+            SimpleNamespace(id="assist", name="Device control"),
+            SimpleNamespace(id="homeassistant", name="Home Assistant", requires_admin=True),
+            SimpleNamespace(id="llm_hass_api", name="Other", requires_admin=False),
+        ]
+        self.enterContext(patch.object(llm, "async_get_apis", return_value=self.apis))
+
+    async def test_existing_mixed_selection_keeps_device_control_for_sync_and_calls(self):
+        ids = ["assist", "homeassistant"]
+        self.assertNotIn("homeassistant", available_llm_apis(None))
+        api = SimpleNamespace(
+            tools=[SimpleNamespace(name="turn_on", description="", parameters={})],
+            custom_serializer=None,
+            async_call_tool=AsyncMock(return_value="ok"),
+        )
+        with patch.object(llm, "async_get_api", new=AsyncMock(return_value=api)) as lookup:
+            server = await async_build_server(None, ids)
+            self.assertEqual(server["status"], "READY")
+            self.assertEqual([tool["name"] for tool in server["tools"]], ["turn_on"])
+            self.assertEqual(await async_call_tool(None, ids, "turn_on", {}), "ok")
+        self.assertEqual([call.args[1] for call in lookup.await_args_list], [["assist"], ["assist"]])
+        self.assertEqual(ids, ["assist", "homeassistant"])
+
+    async def test_admin_only_selection_does_not_enable_unselected_tools(self):
+        with patch.object(llm, "async_get_api", new=AsyncMock()) as lookup:
+            server = await async_build_server(None, ["homeassistant"])
+            self.assertEqual(server["status"], "ERROR")
+            self.assertEqual(server["tools"], [])
+            lookup.assert_not_awaited()
+
     async def test_llm_api_lookup_uses_selected_ids(self) -> None:
         hass = object()
         selected_api_ids = ["assist", "llm_hass_api"]

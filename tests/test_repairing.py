@@ -18,6 +18,7 @@ from custom_components.xiaoling_mcp.const import (
     CONF_DEVICE_ID,
     CONF_DEVICES,
     CONF_PAIRING_CODE,
+    CONF_NEEDS_PAIRING,
 )
 
 FLOW = "custom_components.xiaoling_mcp.config_flow"
@@ -34,16 +35,24 @@ def old_device():
 
 class RepairingTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_revoked_handshake_stops_retrying(self):
-        for status in (401, 403, 410, 503):
-            with self.subTest(status=status):
+        for status, code, remove in (
+            (401, None, False), (403, None, False), (503, None, False),
+            (410, None, False), (410, "OTHER", False),
+            (401, "MCP_BINDING_REVOKED", False),
+            (410, "MCP_BINDING_REVOKED", True),
+        ):
+            with self.subTest(status=status, code=code):
                 revoked = AsyncMock()
                 connector = XiaolingConnector(MagicMock(), old_device(), on_revoked=revoked)
                 connector._async_connect = AsyncMock(
-                    side_effect=WSServerHandshakeError(MagicMock(), (), status=status)
+                    side_effect=WSServerHandshakeError(
+                        MagicMock(), (), status=status,
+                        headers={"X-MCP-Error-Code": code} if code else None,
+                    )
                 )
                 with patch.object(asyncio, "sleep", side_effect=lambda _: connector._stop.set()) as sleep:
                     await connector._async_run()
-                if status == 410:
+                if remove:
                     revoked.assert_awaited_once_with("device")
                     sleep.assert_not_awaited()
                 else:
@@ -77,7 +86,7 @@ class RepairingTests(unittest.IsolatedAsyncioTestCase):
                 manager = MagicMock(spec=ConnectorManager)
                 other = {CONF_DEVICE_ID: "other", CONF_CONNECTOR_ID: "another"}
                 entry = SimpleNamespace(
-                    data={CONF_CONNECTOR_INSTANCE_ID: "instance", CONF_DEVICES: [old_device(), other]},
+                    data={CONF_CONNECTOR_INSTANCE_ID: "instance", CONF_DEVICES: [{**old_device(), CONF_NEEDS_PAIRING: True}, other]},
                     runtime_data=manager,
                 )
                 flow = MagicMock()
@@ -99,6 +108,7 @@ class RepairingTests(unittest.IsolatedAsyncioTestCase):
                 devices = update.call_args.kwargs["data"][CONF_DEVICES]
                 self.assertEqual(len(devices), 2)
                 self.assertEqual(devices[0], other)
+                self.assertNotIn(CONF_NEEDS_PAIRING, devices[1])
                 self.assertEqual(devices[1][CONF_API_TOKEN], "new-token")
                 self.assertEqual(devices[1][CONF_BINDING_ID], "new-binding")
                 if disabled:
