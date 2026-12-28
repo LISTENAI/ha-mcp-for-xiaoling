@@ -138,9 +138,11 @@ class XiaolingConnector:
             except asyncio.CancelledError:
                 raise
             except aiohttp.WSServerHandshakeError as err:
-                # The Connector gateway reserves 410 for a revoked binding.
-                if err.status == 410:
-                    await self._async_handle_revoke("MCP_BINDING_REVOKED")
+                # A reverse proxy may also return Gone. Only the gateway can
+                # confirm revocation, and aiohttp hides the handshake body.
+                code = (err.headers or {}).get("X-MCP-Error-Code")
+                if err.status == 410 and code == "MCP_BINDING_REVOKED":
+                    await self._async_handle_revoke(code)
                     return
                 _LOGGER.warning(
                     "Xiaoling Connector %s handshake failed (HTTP %s)",
@@ -217,7 +219,7 @@ class XiaolingConnector:
                     raise ConnectionError(f"WebSocket error: {ws.exception()}")
                 if msg.type in _CLOSE_RETRY:
                     extra = str(msg.extra or "")
-                    if extra == "BINDING_REVOKED" or "revoked" in extra.lower():
+                    if extra.upper() in {"BINDING_REVOKED", "MCP_BINDING_REVOKED"}:
                         await self._async_handle_revoke(extra)
                     return
         finally:
@@ -434,8 +436,13 @@ class XiaolingConnector:
                 ),
                 timeout=timeout,
             )
-            result_payload["status"] = "SUCCESS"
-            result_payload["result"] = _as_mcp_result(result)
+            mcp_result = _as_mcp_result(result)
+            result_payload["result"] = mcp_result
+            if mcp_result.get("isError"):
+                result_payload["status"] = "ERROR"
+                result_payload["error_code"] = "TOOL_ERROR"
+            else:
+                result_payload["status"] = "SUCCESS"
         except TimeoutError:
             result_payload["status"] = "ERROR"
             result_payload["error_code"] = "TIMEOUT"
@@ -627,13 +634,17 @@ def _deadline_timeout(deadline_at: Any) -> float:
 
 def _as_mcp_result(result: Any) -> dict[str, Any]:
     """Wrap a Home Assistant tool response as Connector call_result content."""
-    # Home Assistant 2026.10 and later return a ToolResult instead of a plain dict.
-    if not isinstance(result, (dict, str)) and hasattr(result, "data"):
-        wrapped = _as_mcp_result(result.data)
-        if getattr(result, "error", False):
-            wrapped = {**wrapped, "isError": True}
-        return wrapped
+    # Older HA versions return the tool data directly and lack llm.ToolResult.
+    is_error = False
+    if isinstance(result, getattr(llm, "ToolResult", ())):
+        is_error = result.error
+        result = result.data
+
     if isinstance(result, dict) and "content" in result:
-        return result
-    text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
-    return {"content": [{"type": "text", "text": text}]}
+        payload = result.copy()
+    else:
+        text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+        payload = {"content": [{"type": "text", "text": text}]}
+    if is_error:
+        payload["isError"] = True
+    return payload

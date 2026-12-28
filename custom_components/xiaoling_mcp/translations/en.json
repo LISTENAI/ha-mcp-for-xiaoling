@@ -3,7 +3,7 @@
     "step": {
       "add_device": {
         "title": "Configure Xiaoling MCP endpoint",
-        "description": "Enter the pairing code from the Xiaoling mini program and select the MCP Servers to expose. After pairing, this device connects its own MCP Connector.",
+        "description": "Enter a pairing code from the production Xiaoling mini program and select the services to share. Upgrading from 0.x? Pair each existing device here again.",
         "data": {
           "pairing_code": "Pairing code",
           "llm_hass_api": "MCP Servers"

@@ -22,6 +22,8 @@ from .const import (
     CONF_DEVICE_ID,
     CONF_DEVICE_NAME,
     CONF_DEVICES,
+    CONF_NEEDS_PAIRING,
+    CONFIG_VERSION,
     DOMAIN,
 )
 from .connector import ConnectorManager
@@ -38,12 +40,20 @@ _REQUIRED_DEVICE_KEYS = (
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Migrate old config entries that connected MCP before pairing."""
-    if entry.version == 1:
+    """Keep test devices visible until the owner pairs them in production."""
+    if entry.version > CONFIG_VERSION:
+        return False
+    if entry.version < CONFIG_VERSION:
+        # Previous releases used test accounts. Their credentials
+        # must never be submitted to the production API or WebSocket.
+        devices = [
+            {**device, CONF_NEEDS_PAIRING: True}
+            for device in entry.data.get(CONF_DEVICES, [])
+        ]
         hass.config_entries.async_update_entry(
             entry,
-            data={CONF_DEVICES: []},
-            version=2,
+            data={**entry.data, CONF_DEVICES: devices},
+            version=CONFIG_VERSION,
         )
     return True
 
@@ -69,6 +79,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             )
             continue
         register_device(hass, entry, device)
+        if device.get(CONF_NEEDS_PAIRING):
+            _LOGGER.warning(
+                "Pair Xiaoling device %s again using Add device and a production pairing code",
+                device[CONF_DEVICE_ID],
+            )
+            continue
         if not _device_disabled(registry, device[CONF_DEVICE_ID]):
             manager.start_device(device)
 
@@ -143,7 +159,7 @@ def _device_registry_updated(
             ),
             None,
         )
-        if device is None:
+        if device is None or device.get(CONF_NEEDS_PAIRING):
             return
         if "disabled_by" in changes:
             if device_entry.disabled:
@@ -219,7 +235,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     for device in entry.data.get(CONF_DEVICES, []):
         api_token = device.get(CONF_API_TOKEN)
         connector_id = device.get(CONF_CONNECTOR_ID)
-        if not api_token or not connector_id:
+        if device.get(CONF_NEEDS_PAIRING) or not api_token or not connector_id:
             continue
         try:
             await api.async_revoke(api_token, connector_id)
@@ -251,7 +267,11 @@ async def async_remove_config_entry_device(
 
     api_token = device.get(CONF_API_TOKEN)
     connector_id = device.get(CONF_CONNECTOR_ID)
-    if isinstance(api_token, str) and api_token and isinstance(connector_id, str) and connector_id:
+    if (
+        not device.get(CONF_NEEDS_PAIRING)
+        and isinstance(api_token, str) and api_token
+        and isinstance(connector_id, str) and connector_id
+    ):
         try:
             await XiaolingMcpApi(async_get_clientsession(hass)).async_revoke(
                 api_token,

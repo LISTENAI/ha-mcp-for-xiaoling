@@ -39,10 +39,12 @@ from .const import (
     CONF_MANIFEST_VERSION,
     CONF_PAIRING_CODE,
     CONF_PRODUCT_ID,
+    CONFIG_VERSION,
     DOMAIN,
 )
 from .connector import ConnectorManager
 from .device import register_device
+from .ha_mcp import available_llm_apis
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -70,7 +72,7 @@ def _get_connector_instance_id(
 class XiaolingMcpConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle the integration setup and device pairing flow."""
 
-    VERSION = 2
+    VERSION = CONFIG_VERSION
 
     async def async_step_user(
         self,
@@ -96,7 +98,7 @@ class XiaolingMcpConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Pair a device, then connect its selected MCP server APIs."""
         errors: dict[str, str] = {}
         entry = self._config_entry
-        llm_apis = {api.id: api.name for api in llm.async_get_apis(self.hass)}
+        llm_apis = available_llm_apis(self.hass)
         default_api_ids = (
             [llm.LLM_API_ASSIST]
             if llm.LLM_API_ASSIST in llm_apis

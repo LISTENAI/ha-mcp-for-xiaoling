@@ -3,7 +3,7 @@
     "step": {
       "add_device": {
         "title": "配置小聆MCP接入点",
-        "description": "输入小程序生成的配对码，并选择要提供给小聆的 MCP Server。配对成功后，该设备会连接独立的 MCP Connector。",
+        "description": "输入小聆 AI 正式版小程序生成的配对码，选择要提供给小聆的服务。从 0.x 升级后，请在此为原有设备逐台重新配对。",
         "data": {
           "pairing_code": "配对码",
           "llm_hass_api": "MCP Server"

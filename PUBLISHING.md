@@ -15,13 +15,13 @@ In HACS, add the public GitHub repository as a custom repository and select `Int
 
 ## Create a release
 
-1. Update the `version` in `custom_components/xiaoling_mcp/manifest.json`.
-2. Push the change and confirm that validation and tests pass.
-3. Open GitHub Actions and run the `Release` workflow on the intended branch.
-4. Enter the manifest version without the `v` prefix, for example `0.2.1`.
-5. The workflow verifies the manifest, runs the tests and HACS validation, then creates the full GitHub Release `v0.2.1`.
+1. Sync the intended source commit to GitHub.
+2. In GitHub Actions, run **Release** on that branch and enter the version once, for example `0.2.3`.
+3. Confirm that the release page and the tagged `custom_components/xiaoling_mcp/manifest.json` both show the requested version.
 
-Do not create a release for a version that does not match `manifest.json`. HACS uses the latest full GitHub Release as the published version; creating only a tag is not enough.
+The workflow prepares the manifest before tests, HACS validation and hassfest. The plugin reads that file for its HTTP user agent, WebSocket handshake and server metadata. When the version changes, the workflow creates a release-only commit for `v0.2.3` and leaves the mirrored branch at the source commit. A retry can reuse a tag only when its tree matches the prepared source.
+
+Use the workflow for every release. Creating a release directly from a branch in the GitHub UI skips manifest preparation. Install the released tag through HACS and restart Home Assistant to load the updated integration.
 
 ## HACS default catalog
 
