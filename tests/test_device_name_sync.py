@@ -18,6 +18,7 @@ from custom_components.xiaoling_mcp.const import (
     CONF_CONNECTOR_ID,
     CONF_DEVICE_ID,
     CONF_DEVICES,
+    CONF_NAME_VERSION,
     DOMAIN,
 )
 
@@ -153,6 +154,110 @@ class DeviceNameSyncTests(unittest.IsolatedAsyncioTestCase):
             "connector-001",
             expected_name,
         )
+
+
+class DeviceNameVersionTests(unittest.IsolatedAsyncioTestCase):
+    """Cloud names may only overwrite the local name when they are newer."""
+
+    def _start(
+        self,
+        *,
+        name_version: int | None,
+        name_by_user: str | None,
+        default_name: str = "Xiaoling 1",
+    ) -> tuple[XiaolingConnector, Any, Any]:
+        device = {
+            CONF_DEVICE_ID: "speaker",
+            CONF_CONNECTOR_ID: "connector",
+            CONF_BINDING_ID: "binding",
+            CONF_API_TOKEN: "token",
+        }
+        if name_version is not None:
+            device[CONF_NAME_VERSION] = name_version
+        entry = SimpleNamespace(entry_id="entry", data={CONF_DEVICES: [device]})
+        item = SimpleNamespace(
+            id="registry",
+            config_entries={"entry"},
+            identifiers={(DOMAIN, "speaker")},
+            name_by_user=name_by_user,
+            name=default_name,
+        )
+        registry = MagicMock()
+        registry.async_get_device.return_value = item
+
+        def update(device_id: str, *, name_by_user: str) -> None:
+            item.name_by_user = name_by_user
+
+        registry.async_update_device.side_effect = update
+        hass = MagicMock()
+        hass.config_entries.async_get_entry.return_value = entry
+        hass.config_entries.async_update_entry.side_effect = (
+            lambda target, *, data: setattr(target, "data", data)
+        )
+        manager = ConnectorManager(hass, "entry", AsyncMock())
+        self.enterContext(patch.object(XiaolingConnector, "start"))
+        self.enterContext(
+            patch("custom_components.xiaoling_mcp.dr.async_get", return_value=registry)
+        )
+        connector = manager.start_device(device)
+        return connector, registry, entry
+
+    async def _hello(
+        self,
+        connector: XiaolingConnector,
+        name: str,
+        version: int,
+    ) -> None:
+        await connector._async_handle_ack(
+            {},
+            {"ack_type": "hello", "connector": {"name": name, "version": version}},
+        )
+
+    async def test_reconnect_keeps_a_rename_that_never_reached_the_cloud(
+        self,
+    ) -> None:
+        connector, registry, _ = self._start(
+            name_version=2, name_by_user="My kitchen"
+        )
+
+        await self._hello(connector, "Kitchen", 2)
+
+        self.assertEqual(registry.async_get_device.return_value.name_by_user, "My kitchen")
+        registry.async_update_device.assert_not_called()
+
+    async def test_newer_cloud_revision_applies_and_is_stored(self) -> None:
+        connector, registry, entry = self._start(name_version=2, name_by_user="Kitchen")
+
+        await self._hello(connector, "Living room", 5)
+
+        self.assertEqual(registry.async_get_device.return_value.name_by_user, "Living room")
+        self.assertEqual(entry.data[CONF_DEVICES][0][CONF_NAME_VERSION], 5)
+
+    async def test_first_sync_applies_a_cloud_name_and_stores_its_revision(
+        self,
+    ) -> None:
+        connector, registry, entry = self._start(name_version=None, name_by_user=None)
+
+        await self._hello(connector, "Kitchen", 0)
+
+        self.assertEqual(registry.async_get_device.return_value.name_by_user, "Kitchen")
+        self.assertEqual(entry.data[CONF_DEVICES][0][CONF_NAME_VERSION], 0)
+
+    async def test_a_failed_registry_write_retries_the_same_revision(self) -> None:
+        connector, registry, entry = self._start(name_version=2, name_by_user="My kitchen")
+        registry.async_update_device.side_effect = ValueError("invalid name")
+
+        await self._hello(connector, "Living room", 5)
+        self.assertEqual(entry.data[CONF_DEVICES][0][CONF_NAME_VERSION], 2)
+
+        item = registry.async_get_device.return_value
+        registry.async_update_device.side_effect = (
+            lambda device_id, *, name_by_user: setattr(item, "name_by_user", name_by_user)
+        )
+        await self._hello(connector, "Living room", 5)
+
+        self.assertEqual(item.name_by_user, "Living room")
+        self.assertEqual(entry.data[CONF_DEVICES][0][CONF_NAME_VERSION], 5)
 
 
 if __name__ == "__main__":

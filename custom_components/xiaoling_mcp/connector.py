@@ -25,6 +25,7 @@ from .const import (
     CONF_DEVICE_ID,
     CONF_DEVICES,
     CONF_MANIFEST_VERSION,
+    CONF_NAME_VERSION,
     CONNECTOR_WS_PATH,
     DEFAULT_CALL_TIMEOUT,
     DEFAULT_HEARTBEAT_ACK_TIMEOUT_SECONDS,
@@ -58,7 +59,7 @@ class XiaolingConnector:
         device: Mapping[str, Any],
         on_manifest_version: Callable[[int], None] | None = None,
         on_revoked: Callable[[str], Awaitable[None]] | None = None,
-        on_name: Callable[[str], None] | None = None,
+        on_name: Callable[[str, int], bool] | None = None,
     ) -> None:
         self._hass = hass
         self._device_id = str(device[CONF_DEVICE_ID])
@@ -78,7 +79,12 @@ class XiaolingConnector:
         self._on_manifest_version = on_manifest_version
         self._on_revoked = on_revoked
         self._on_name = on_name
-        self._config_version = -1
+        stored_name_version = device.get(CONF_NAME_VERSION)
+        self._name_version: int | None = (
+            stored_name_version
+            if type(stored_name_version) is int and stored_name_version >= 0
+            else None
+        )
         self._task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
         self._ws: aiohttp.ClientWebSocketResponse | None = None
@@ -348,20 +354,23 @@ class XiaolingConnector:
             if self._on_revoked is not None:
                 await self._on_revoked(self._device_id)
 
-    def _apply_config(self, config: Any, *, snapshot: bool = False) -> None:
-        """Use cloud revisions to discard stale pushes across reconnects."""
+    def _apply_config(self, config: Any) -> None:
+        """Apply a cloud name whose revision is newer than the stored one."""
         if not isinstance(config, dict) or self._on_name is None:
             return
         name = config.get("name")
         version = config.get("version", 0)
         if not isinstance(name, str) or not name.strip() or len(name) > 24:
             return
-        if type(version) is not int or version < 0 or version < self._config_version:
+        if type(version) is not int or version < 0:
             return
-        if not snapshot and version == self._config_version:
+        # A rename that never reached the cloud must not be reverted by the next
+        # hello: only a newer cloud revision may overwrite the local name.
+        if self._name_version is not None and version <= self._name_version:
             return
-        self._on_name(name.strip())
-        self._config_version = version
+        if not self._on_name(name.strip(), version):
+            return
+        self._name_version = version
 
     async def _async_handle_ack(
         self,
@@ -371,7 +380,7 @@ class XiaolingConnector:
         """Handle hello and server_sync acknowledgements."""
         ack_type = payload.get("ack_type")
         if ack_type == "hello":
-            self._apply_config(payload.get("connector"), snapshot=True)
+            self._apply_config(payload.get("connector"))
             session_id = message.get("session_id")
             connection_epoch = message.get("connection_epoch")
             if isinstance(session_id, str) and session_id:
@@ -534,28 +543,33 @@ class ConnectorManager:
             return existing
 
         def _store_manifest(version: int) -> None:
-            self._store_manifest_version(device_id, version)
+            self._store_device_value(device_id, CONF_MANIFEST_VERSION, version)
 
         async def _on_revoked(revoked_id: str) -> None:
             # A previous connection can finish closing after re-pairing.
             if self._connectors.get(revoked_id) is connector:
                 await self._async_handle_revoked(revoked_id)
 
-        def _on_name(name: str) -> None:
+        def _on_name(name: str, version: int) -> bool:
+            """Apply a cloud name and record the revision it was applied from."""
             if self._connectors.get(device_id) is not connector:
-                return
+                return False
             registry = dr.async_get(self._hass)
             item = registry.async_get_device(identifiers={(DOMAIN, device_id)})
             if item is None or self._entry_id not in item.config_entries:
-                return
-            if (item.name_by_user or item.name) == name:
-                return
-            self._cloud_names[device_id] = name
-            try:
-                registry.async_update_device(item.id, name_by_user=name)
-            except (HomeAssistantError, ValueError):
-                self._cloud_names.pop(device_id, None)
-                _LOGGER.exception("Cannot update Xiaoling device name for %s", device_id)
+                return False
+            if (item.name_by_user or item.name) != name:
+                self._cloud_names[device_id] = name
+                try:
+                    registry.async_update_device(item.id, name_by_user=name)
+                except (HomeAssistantError, ValueError):
+                    self._cloud_names.pop(device_id, None)
+                    _LOGGER.exception(
+                        "Cannot update Xiaoling device name for %s", device_id
+                    )
+                    return False
+            self._store_device_value(device_id, CONF_NAME_VERSION, version)
+            return True
 
         connector = XiaolingConnector(
             self._hass,
@@ -593,15 +607,15 @@ class ConnectorManager:
         for connector in connectors:
             await connector.async_stop()
 
-    def _store_manifest_version(self, device_id: str, version: int) -> None:
-        """Persist the latest server_sync version for reconnects."""
+    def _store_device_value(self, device_id: str, key: str, value: int) -> None:
+        """Persist one per-device value in the config entry."""
         entry = self._hass.config_entries.async_get_entry(self._entry_id)
         if entry is None:
             return
         devices = []
         for item in entry.data.get(CONF_DEVICES, []):
             if item.get(CONF_DEVICE_ID) == device_id:
-                devices.append({**item, CONF_MANIFEST_VERSION: version})
+                devices.append({**item, key: value})
             else:
                 devices.append(item)
         self._hass.config_entries.async_update_entry(

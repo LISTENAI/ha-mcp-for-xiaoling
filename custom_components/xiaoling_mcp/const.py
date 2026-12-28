@@ -20,6 +20,7 @@ CONF_CONNECTOR_ID = "connector_id"
 CONF_CONNECTOR_INSTANCE_ID = "connector_instance_id"
 CONF_PRODUCT_ID = "product_id"
 CONF_MANIFEST_VERSION = "manifest_version"
+CONF_NAME_VERSION = "name_version"
 
 XIAOLING_API_BASE = "https://api.listenai.com"
 EXCHANGE_PATH = "/external/mcp/auth/exchange"
